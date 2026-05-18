@@ -1,8 +1,8 @@
-// ...existing code...
+
 document.addEventListener("DOMContentLoaded", () => {
     "use strict";
 
-    // UI elements
+    // UI Elements
     const startBtn = document.getElementById("startBtn");
     const pauseBtn = document.getElementById("pauseBtn");
     const saveBtn = document.getElementById("saveBtn");
@@ -20,21 +20,12 @@ document.addEventListener("DOMContentLoaded", () => {
     const displayTheme = document.getElementById("displayTheme");
     const displayBestScore = document.getElementById("displayBestScore");
 
+    const difficultySelect = document.getElementById("difficultySelect");
+
     const messageArea = document.getElementById("messageArea");
     const logArea = document.getElementById("logArea");
     const targetArea = document.getElementById("targetArea");
 
-    if (!targetArea) {
-        console.error("Missing #targetArea element in HTML.");
-        return;
-    }
-
-    // Make sure target area is positioned so absolute targets work
-    if (getComputedStyle(targetArea).position === "static") {
-        targetArea.style.position = "relative";
-    }
-
-    // Settings (try to read launcher settings from localStorage if available)
     const defaultSettings = {
         playerName: "Player",
         difficulty: "medium",
@@ -45,126 +36,156 @@ document.addEventListener("DOMContentLoaded", () => {
         bonusTargets: true
     };
 
-    let settings = defaultSettings;
+    let settings = { ...defaultSettings };
+
     try {
-        const ls = localStorage.getItem("launcherSettings");
-        if (ls) {
-            settings = Object.assign({}, defaultSettings, JSON.parse(ls));
+        const saved = localStorage.getItem("launcherSettings");
+        if (saved) {
+            settings = { ...defaultSettings, ...JSON.parse(saved) };
         }
-    } catch (e) {
-        console.warn("Failed to read launcherSettings:", e);
+    } catch (error) {
+        console.log("Settings could not load.");
     }
 
-    // Difficulty mapping
     const difficultyMap = {
-        easy:   { size: 60, visibleMs: 1200, spawnMs: 1400, points: 1 },
-        medium: { size: 40, visibleMs: 800, spawnMs: 1000, points: 1 },
-        hard:   { size: 28, visibleMs: 500, spawnMs: 700, points: 1 }
+        easy: { size: 70, visibleMs: 1500, spawnMs: 1600, points: 1 },
+        medium: { size: 50, visibleMs: 1000, spawnMs: 1200, points: 2 },
+        hard: { size: 35, visibleMs: 650, spawnMs: 850, points: 3 }
     };
 
-    // Game state
+
+    function applyDifficulty(newDiff) {
+        if (!difficultyMap[newDiff]) return;
+
+        settings.difficulty = newDiff;
+
+        // Update launcher settings too (so next game keeps difficulty)
+        try {
+            const saved = localStorage.getItem("launcherSettings");
+            const base = saved ? JSON.parse(saved) : {};
+            localStorage.setItem("launcherSettings", JSON.stringify({ ...base, difficulty: newDiff }));
+        } catch (e) {}
+
+        if (difficultySelect) {
+            difficultySelect.value = newDiff;
+        }
+
+        updateDisplay();
+        messageArea.textContent = `Difficulty set to ${newDiff}.`;
+        log(`Difficulty changed to ${newDiff}.`);
+
+        // If game is running, restart spawn interval using new speed
+        if (running) {
+            clearInterval(spawnInterval);
+            spawnInterval = setInterval(spawnTarget, difficultyMap[settings.difficulty].spawnMs);
+            spawnTarget();
+        }
+    }
+
+
     let score = 0;
     let hits = 0;
     let misses = 0;
     let timeLeft = settings.length;
+
     let running = false;
     let paused = false;
 
-    let spawnIntervalId = null;
-    let countdownIntervalId = null;
-    let hideTimeoutId = null;
+    let spawnInterval;
+    let timerInterval;
+    let hideTimeout;
 
-    // A single circular target element reused
-    const targetEl = document.createElement("div");
-    targetEl.className = "target";
-    targetEl.style.position = "absolute";
-    targetEl.style.display = "none";
-    // explicit visual styles for a small circle target
-    targetEl.style.borderRadius = "50%";
-    targetEl.style.background = "#e74c3c"; // red-ish
-    targetEl.style.boxShadow = "0 2px 6px rgba(0,0,0,0.35)";
-    targetEl.style.cursor = "pointer";
-    targetEl.style.zIndex = "10";
- targetEl.style.transition = "left 3s linear, top 3s linear, opacity 0.5s linear";
-    targetArea.appendChild(targetEl);
+    const ballColours = [
+        "#ff3b30",
+        "#00f7ff",
+        "#ffd60a",
+        "#34c759",
+        "#ff00ff",
+        "#ffffff",
+        "#ff9500"
+    ];
 
-    // Initialize UI with settings
-    function refreshDisplay() {
-        displayPlayer.textContent = settings.playerName || "-";
-        displayDifficulty.textContent = settings.difficulty;
-        displayGameLength.textContent = settings.length + " s";
+    let currentColour = 0;
+
+    const target = document.createElement("div");
+    target.className = "target";
+    target.style.display = "none";
+    targetArea.appendChild(target);
+
+    function updateTheme() {
+        document.body.classList.remove("theme-classic", "theme-neon", "theme-space");
+        document.body.classList.add(`theme-${settings.theme}`);
+
+        target.classList.remove("classic", "neon", "space");
+        target.classList.add(settings.theme);
+
         displayTheme.textContent = settings.theme;
-        displayScore.textContent = String(score);
-        displayHits.textContent = String(hits);
-        displayMisses.textContent = String(misses);
-        displayTimeLeft.textContent = String(timeLeft) + " s";
+    }
+
+    function updateDisplay() {
+        displayPlayer.textContent = settings.playerName;
+        displayScore.textContent = score;
+        displayHits.textContent = hits;
+        displayMisses.textContent = misses;
+        displayTimeLeft.textContent = `${timeLeft} s`;
+        displayDifficulty.textContent = settings.difficulty;
+        displayGameLength.textContent = `${settings.length} s`;
         displayBestScore.textContent = getBestScore();
     }
-    refreshDisplay();
 
-    // Helpers
-    function log(msg) {
-        const time = new Date().toLocaleTimeString();
-        const entry = document.createElement("div");
-        entry.textContent = `[${time}] ${msg}`;
-        logArea.prepend(entry);
+    function log(message) {
+        const item = document.createElement("div");
+        item.textContent = message;
+        logArea.prepend(item);
     }
 
     function getBestScore() {
-        const cookie = document.cookie.split(";").map(s => s.trim()).find(s => s.startsWith("bestScore="));
-        if (!cookie) return "0";
-        return cookie.split("=")[1] || "0";
-    }
-    function setBestScore(val) {
-        const days = 365;
-        const expires = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toUTCString();
-        document.cookie = `bestScore=${val}; expires=${expires}; path=/`;
-        displayBestScore.textContent = String(val);
+        return localStorage.getItem("bestScore") || 0;
     }
 
-    function readDifficulty() {
-        return difficultyMap[settings.difficulty] || difficultyMap.medium;
+    function saveBestScore() {
+        const best = Number(getBestScore());
+
+        if (score > best) {
+            localStorage.setItem("bestScore", score);
+        }
     }
 
-    // Random placement inside targetArea
-    function placeTarget(size) {
-        const areaW = targetArea.clientWidth;
-        const areaH = targetArea.clientHeight;
+    function randomPosition(size) {
+        const maxX = targetArea.clientWidth - size;
+        const maxY = targetArea.clientHeight - size;
 
-        const maxLeft = Math.max(0, areaW - size);
-        const maxTop = Math.max(0, areaH - size);
-
-        const left = Math.floor(Math.random() * (maxLeft + 1));
-        const top = Math.floor(Math.random() * (maxTop + 1));
-
-        targetEl.style.width = size + "px";
-        targetEl.style.height = size + "px";
-        targetEl.style.left = left + "px";
-        targetEl.style.top = top + "px";
-        targetEl.style.opacity = "1";
-        targetEl.style.display = "block";
+        return {
+            x: Math.floor(Math.random() * maxX),
+            y: Math.floor(Math.random() * maxY)
+        };
     }
 
-    // Spawn / move target
+    function placeTarget() {
+        const diff = difficultyMap[settings.difficulty];
+        const pos = randomPosition(diff.size);
+
+        target.style.width = `${diff.size}px`;
+        target.style.height = `${diff.size}px`;
+        target.style.left = `${pos.x}px`;
+        target.style.top = `${pos.y}px`;
+        target.style.display = "block";
+        target.style.opacity = "1";
+    }
+
     function spawnTarget() {
         if (!running || paused) return;
-        const diff = readDifficulty();
-        placeTarget(diff.size);
 
-        clearTimeout(hideTimeoutId);
-        hideTimeoutId = setTimeout(() => {
-            // fade and hide after visibleMs
-            targetEl.style.opacity = "0";
-            setTimeout(() => {
-                if (!running) return;
-                targetEl.style.display = "none";
-            }, 140);
-        }, diff.visibleMs);
+        placeTarget();
+
+        clearTimeout(hideTimeout);
+
+        hideTimeout = setTimeout(() => {
+            target.style.opacity = "0";
+        }, difficultyMap[settings.difficulty].visibleMs);
     }
 
-    // Start, pause, reset, end
     function startGame() {
-        if (running) return;
         running = true;
         paused = false;
 
@@ -173,195 +194,181 @@ document.addEventListener("DOMContentLoaded", () => {
         misses = 0;
         timeLeft = settings.length;
 
-        refreshDisplay();
-        messageArea.textContent = "Game started. Click the circle targets!";
+        updateDisplay();
+        updateTheme();
+
+        messageArea.textContent = "Game started!";
         log("Game started.");
 
-        // spawn immediately and then on interval
         spawnTarget();
-        const spawnMs = readDifficulty().spawnMs;
-        clearInterval(spawnIntervalId);
-        spawnIntervalId = setInterval(spawnTarget, spawnMs);
 
-        clearInterval(countdownIntervalId);
-        countdownIntervalId = setInterval(() => {
+        spawnInterval = setInterval(
+            spawnTarget,
+            difficultyMap[settings.difficulty].spawnMs
+        );
+
+        timerInterval = setInterval(() => {
             if (paused) return;
+
             timeLeft--;
-            displayTimeLeft.textContent = timeLeft + " s";
-            if (timeLeft <= 0) endGame();
+            updateDisplay();
+
+            if (timeLeft <= 0) {
+                endGame();
+            }
         }, 1000);
 
         startBtn.disabled = true;
     }
 
-    function pauseResumeGame() {
-        if (!running) return;
-        paused = !paused;
-        messageArea.textContent = paused ? "Paused." : "Resumed.";
-        log(paused ? "Game paused." : "Game resumed.");
-        pauseBtn.textContent = paused ? "Resume" : "Pause / Resume";
-        if (!paused) {
-            // ensure target is visible or moved
-            spawnTarget();
-        } else {
-            // hide target while paused
-            targetEl.style.display = "none";
-        }
+    function endGame() {
+        running = false;
+
+        clearInterval(spawnInterval);
+        clearInterval(timerInterval);
+
+        target.style.display = "none";
+
+        saveBestScore();
+        updateDisplay();
+
+        messageArea.textContent = `Game Over! Final Score: ${score}`;
+        log(`Final Score: ${score}`);
+
+        alert(`Game Over!\nYour Score: ${score}`);
+
+        startBtn.disabled = false;
     }
 
     function resetGame() {
         running = false;
         paused = false;
 
-        clearInterval(spawnIntervalId);
-        clearInterval(countdownIntervalId);
-        clearTimeout(hideTimeoutId);
-
-        spawnIntervalId = null;
-        countdownIntervalId = null;
-        hideTimeoutId = null;
+        clearInterval(spawnInterval);
+        clearInterval(timerInterval);
 
         score = 0;
         hits = 0;
         misses = 0;
         timeLeft = settings.length;
 
-        targetEl.style.display = "none";
-        messageArea.textContent = "Game reset. Click Start Game when ready.";
+        target.style.display = "none";
+
+        updateDisplay();
+
+        messageArea.textContent = "Game reset.";
         log("Game reset.");
-        startBtn.disabled = false;
-        pauseBtn.textContent = "Pause / Resume";
-        refreshDisplay();
-    }
-
-    function endGame() {
-        running = false;
-        paused = false;
-
-        clearInterval(spawnIntervalId);
-        clearInterval(countdownIntervalId);
-        clearTimeout(hideTimeoutId);
-
-        spawnIntervalId = null;
-        countdownIntervalId = null;
-        hideTimeoutId = null;
-
-        targetEl.style.display = "none";
-
-        messageArea.textContent = `Game over. Final score: ${score}`;
-        log(`Game ended. Final score: ${score}`);
-
-        // update best score cookie
-        const best = parseInt(getBestScore() || "0", 10);
-        if (score > best) {
-            setBestScore(score);
-            log("New best score: " + score);
-        }
 
         startBtn.disabled = false;
-        alert("Game over. Final score: " + score);
-        refreshDisplay();
     }
 
-    // Click handlers
-    targetEl.addEventListener("click", (ev) => {
-        ev.stopPropagation();
+    function pauseGame() {
+        if (!running) return;
+
+        paused = !paused;
+
+        pauseBtn.textContent = paused ? "Resume" : "Pause";
+
+        messageArea.textContent = paused ? "Game paused." : "Game resumed.";
+    }
+
+    target.addEventListener("click", (event) => {
+        event.stopPropagation();
+
         if (!running || paused) return;
 
-        const diff = readDifficulty();
-        const points = settings.doublePoints ? diff.points * 2 : diff.points;
-        score += points;
-        hits++;
-        displayScore.textContent = String(score);
-        displayHits.textContent = String(hits);
-        messageArea.textContent = "Hit! +" + points;
-        log(`Hit (+${points}). Score: ${score}`);
+        currentColour++;
+        if (currentColour >= ballColours.length) {
+            currentColour = 0;
+        }
 
-        // move immediately to new position
-        clearTimeout(hideTimeoutId);
+        target.style.background = ballColours[currentColour];
+
+        score += settings.doublePoints ? 2 : 1;
+        hits++;
+
+        target.classList.add("hit-animation");
+
+        setTimeout(() => {
+            target.classList.remove("hit-animation");
+        }, 200);
+
+        updateDisplay();
+
+        messageArea.textContent = "Target hit!";
+        log(`Hit! Score: ${score}`);
+
         spawnTarget();
     });
 
-    targetArea.addEventListener("click", (ev) => {
-        // clicks on target are stopped above; anything else is a miss
+    targetArea.addEventListener("click", (event) => {
         if (!running || paused) return;
-        if (ev.target === targetEl || targetEl.contains(ev.target)) return;
+
+        if (event.target === target) return;
 
         misses++;
         score = Math.max(0, score - 1);
-        displayMisses.textContent = String(misses);
-        displayScore.textContent = String(score);
+
+        updateDisplay();
+
         messageArea.textContent = "Miss!";
-        log("Miss (-1). Score: " + score);
+        log("Miss!");
     });
 
-    // Save / load session (localStorage)
     function saveSession() {
-        const session = {
+        const data = {
             settings,
-            score, hits, misses, timeLeft, running, paused,
-            timestamp: Date.now()
+            score,
+            hits,
+            misses,
+            timeLeft
         };
-        try {
-            localStorage.setItem("targetClickSavedSession", JSON.stringify(session));
-            messageArea.textContent = "Session saved.";
-            log("Session saved.");
-        } catch (e) {
-            console.error("Save failed", e);
-            messageArea.textContent = "Save failed.";
-        }
+
+        localStorage.setItem("targetClickSave", JSON.stringify(data));
+
+        messageArea.textContent = "Session saved.";
     }
 
     function loadSession() {
-        try {
-            const raw = localStorage.getItem("targetClickSavedSession");
-            if (!raw) {
-                messageArea.textContent = "No saved session found.";
-                return;
-            }
-            const session = JSON.parse(raw);
-            settings = Object.assign({}, defaultSettings, session.settings || {});
-            score = session.score || 0;
-            hits = session.hits || 0;
-            misses = session.misses || 0;
-            timeLeft = session.timeLeft || settings.length;
-            running = false; // loaded session does not auto-start
-            paused = session.paused || false;
+        const raw = localStorage.getItem("targetClickSave");
 
-            targetEl.style.display = "none";
+        if (!raw) return;
 
-            messageArea.textContent = "Session loaded. Click Start to continue.";
-            log("Session loaded.");
-            refreshDisplay();
-        } catch (e) {
-            console.error("Load failed", e);
-            messageArea.textContent = "Load failed.";
-        }
+        const data = JSON.parse(raw);
+
+        settings = { ...defaultSettings, ...data.settings };
+
+        applyDifficulty(settings.difficulty);
+
+        score = data.score;
+        hits = data.hits;
+        misses = data.misses;
+        timeLeft = data.timeLeft;
+
+        updateTheme();
+        updateDisplay();
+
+        messageArea.textContent = "Session loaded.";
     }
 
-    // Back to settings / launcher
-    function backToSettings() {
-        // Try to go back to a known launcher page (index.html)
-        // If that doesn't exist, fallback to history.back()
-        if (location.origin && location.pathname) {
-            // same folder index.html likely exists
-            const base = location.pathname.replace(/[^/]*$/, "");
-            location.href = base + "index.html";
-        } else {
-            history.back();
-        }
+    startBtn?.addEventListener("click", startGame);
+    pauseBtn?.addEventListener("click", pauseGame);
+    saveBtn?.addEventListener("click", saveSession);
+    loadBtn?.addEventListener("click", loadSession);
+    resetBtn?.addEventListener("click", resetGame);
+
+    difficultySelect?.addEventListener("change", (e) => {
+        applyDifficulty(e.target.value);
+    });
+
+    backBtn?.addEventListener("click", () => {
+        window.location.href = "index.html";
+    });
+
+    updateTheme();
+    updateDisplay();
+
+    if (difficultySelect) {
+        difficultySelect.value = settings.difficulty;
     }
-
-    // Button bindings
-    startBtn.addEventListener("click", startGame);
-    pauseBtn.addEventListener("click", pauseResumeGame);
-    saveBtn.addEventListener("click", saveSession);
-    loadBtn.addEventListener("click", loadSession);
-    resetBtn.addEventListener("click", resetGame);
-    backBtn.addEventListener("click", backToSettings);
-
-    // Expose a small API to console for debugging
-    window._targetClick = {
-        startGame, resetGame, spawnTarget, getState: () => ({ score, hits, misses, timeLeft, running, paused })
-    };
 });
